@@ -1,0 +1,8 @@
+# Testing artifacts (not part of the published repo)
+tools/*.exe
+tools/*_result.txt
+tools/*_test.ps1
+tools/parse_check.ps1
+tools/bisect_check.ps1
+tools/full_parse.ps1
+anim_result.txt
