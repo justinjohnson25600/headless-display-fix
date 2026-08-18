@@ -13,13 +13,24 @@
     Tools are compiled on demand with the in-box .NET compiler if missing.
 #>
 $ErrorActionPreference = 'SilentlyContinue'
-$toolDir = Join-Path $PSScriptRoot 'tools'
+# works cloned OR via one-liner (irm ... | iex): fall back to temp + self-download
+$repoRaw = 'https://raw.githubusercontent.com/justinjohnson25600/headless-display-fix/main'
+if ($PSScriptRoot) {
+    $toolDir = Join-Path $PSScriptRoot 'tools'
+} else {
+    $toolDir = Join-Path $env:TEMP 'headless-display-fix-tools'
+    New-Item -ItemType Directory -Force -Path $toolDir | Out-Null
+}
 $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 
 # compile missing tools (no admin needed)
 foreach ($tool in 'frame_counter','vblank_probe') {
     $exe = Join-Path $toolDir "$tool.exe"
     $src = Join-Path $toolDir "$tool.cs"
+    if (-not (Test-Path $src)) {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri "$repoRaw/tools/$tool.cs" -OutFile $src -UseBasicParsing
+    }
     if (-not (Test-Path $exe) -and (Test-Path $src) -and (Test-Path $csc)) {
         Write-Host "compiling $tool.exe ..." -ForegroundColor DarkGray
         & $csc -nologo -warn:0 "-out:$exe" $src | Out-Null

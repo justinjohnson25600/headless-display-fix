@@ -71,8 +71,32 @@ $VddSha256  = 'F93E7CE3D640C83C419B1B72D2C83B2D8E34D83E8B7BA11F3328A40D2DA82FA4'
 $assetUrl   = "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/$VddRelease/$VddAsset"
 
 $ErrorActionPreference = 'Stop'
+
+# --- elevation guard (explicit: #Requires is not enforced when run via iex) ---
+$id = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not [Security.Principal.WindowsPrincipal]::new($id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Must run elevated. Open Terminal (Admin) and re-run.'
+}
+
+# --- tool dir: real dir if cloned; temp dir + self-download if run via irm|iex ---
+$repoRaw = 'https://raw.githubusercontent.com/justinjohnson25600/headless-display-fix/main'
+if ($PSScriptRoot) {
+    $toolDir = Join-Path $PSScriptRoot 'tools'
+} else {
+    $toolDir = Join-Path $env:TEMP 'headless-display-fix-tools'
+    New-Item -ItemType Directory -Force -Path $toolDir | Out-Null
+}
+function Get-ToolSource([string]$name) {
+    # ensure tools\<name>.cs exists locally, downloading from the repo if needed
+    $cs = Join-Path $toolDir $name
+    if (-not (Test-Path $cs)) {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri "$repoRaw/tools/$name" -OutFile $cs -UseBasicParsing
+    }
+    return $cs
+}
+
 $width, $height = $Resolution -split 'x'
-$toolDir  = Join-Path $PSScriptRoot 'tools'
 $stageInf = Join-Path $StageDir 'MttVDD.inf'
 
 function Write-Step { param($m) Write-Host "==> $m" -ForegroundColor Cyan }
@@ -80,19 +104,28 @@ function Write-Ok   { param($m) Write-Host "    $m" -ForegroundColor Green }
 function Write-Warn2{ param($m) Write-Host "    $m" -ForegroundColor Yellow }
 
 # ---------------------------------------------------------------- diagnosis
-$fc = Join-Path $toolDir 'frame_counter.exe'
-if (-not $SkipDiagnosis -and (Test-Path $fc)) {
-    Write-Step 'Diagnosis: Desktop Duplication frame rate (before)'
-    $before = & $fc 5 2>&1 | Out-String
-    Write-Host ($before -split "`r?`n" | Where-Object { $_ -match 'RESULT|duplication' }) -ForegroundColor DarkGray
-    if ($before -match 'RESULT:.*=\s*([\d.]+)\s*fps') {
-        $fps = [double]$Matches[1]
-        if ($fps -gt 1) {
-            Write-Warn2 "Capture path already delivers $fps fps -- you probably don't need this fix."
-            $a = Read-Host '    Install anyway? (y/N)'
-            if ($a -notmatch '^[Yy]') { Write-Host 'Aborted.'; exit 0 }
-        } else {
-            Write-Ok "Confirmed: $fps fps duplication -- no display scanout. Proceeding."
+$fcExe = $null
+if (-not $SkipDiagnosis) {
+    $fcExe = Join-Path $toolDir 'frame_counter.exe'
+    if (-not (Test-Path $fcExe)) {
+        $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+        if (Test-Path $csc) {
+            & $csc -nologo -warn:0 "-out:$fcExe" (Get-ToolSource 'frame_counter.cs') | Out-Null
+        }
+    }
+    if (Test-Path $fcExe) {
+        Write-Step 'Diagnosis: Desktop Duplication frame rate (before)'
+        $before = & $fcExe 5 2>&1 | Out-String
+        Write-Host ($before -split "`r?`n" | Where-Object { $_ -match 'RESULT|duplication' }) -ForegroundColor DarkGray
+        if ($before -match 'RESULT:.*=\s*([\d.]+)\s*fps') {
+            $fps = [double]$Matches[1]
+            if ($fps -gt 1) {
+                Write-Warn2 "Capture path already delivers $fps fps -- you probably don't need this fix."
+                $a = Read-Host '    Install anyway? (y/N)'
+                if ($a -notmatch '^[Yy]') { Write-Host 'Aborted.'; exit 0 }
+            } else {
+                Write-Ok "Confirmed: $fps fps duplication -- no display scanout. Proceeding."
+            }
         }
     }
 }
@@ -103,7 +136,7 @@ $vddDev = Join-Path $toolDir 'vdd_device.exe'
 if (-not (Test-Path $vddDev)) {
     $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
     if (-not (Test-Path $csc)) { throw 'In-box csc.exe not found; please install .NET Framework 4.x' }
-    & $csc -nologo -warn:0 "-out:$vddDev" (Join-Path $toolDir 'vdd_device.cs') | Out-Null
+    & $csc -nologo -warn:0 "-out:$vddDev" (Get-ToolSource 'vdd_device.cs') | Out-Null
     if (-not (Test-Path $vddDev)) { throw 'Failed to compile vdd_device.cs' }
     Write-Ok 'compiled vdd_device.exe'
 } else { Write-Ok 'already built' }
@@ -197,9 +230,9 @@ if (-not $SkipRestart) {
 }
 
 # after-measurement
-if (-not $SkipDiagnosis -and (Test-Path $fc)) {
+if (-not $SkipDiagnosis -and $fcExe -and (Test-Path $fcExe)) {
     Write-Step 'Verification: Desktop Duplication frame rate (after)'
-    $after = & $fc 5 2>&1 | Out-String
+    $after = & $fcExe 5 2>&1 | Out-String
     Write-Host ($after -split "`r?`n" | Where-Object { $_ -match 'RESULT|duplication' }) -ForegroundColor DarkGray
     if ($after -match 'RESULT:.*=\s*([\d.]+)\s*fps') {
         $fps = [double]$Matches[1]
